@@ -1,0 +1,190 @@
+name: Fork (LazyGit)
+
+# Personal fork: keeps the `lazygit` branch on top of the newest upstream
+# release and publishes a Windows build the in-app updater installs.
+#
+# - push to `lazygit`: checks only (locales, clippy, tests).
+# - schedule / workflow_dispatch: merges the newest upstream `vX.Y.Z` tag into
+#   `lazygit`, checks, builds Windows and publishes release `vX.Y.Z` here
+#   (the tag is moved to the merged commit). Skipped when already released.
+#   A merge conflict fails the run: resolve it locally and push `lazygit`.
+#
+# Only this file is fork-specific, so upstream merges never conflict on it.
+
+on:
+  push:
+    branches: [lazygit]
+    paths-ignore: ["**.md"]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even if this version is already released (replaces it)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-lazygit
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/Gentleman-Programming/gentle-shell-gpui.git
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.merge.outputs.sha }}
+      version: ${{ steps.merge.outputs.version }}
+      publish: ${{ steps.merge.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: lazygit
+          fetch-depth: 0
+          # GITHUB_TOKEN can't push a merge that touches .github/workflows:
+          # a FORK_PAT secret (fine-grained: Contents + Workflows, write) can.
+          token: ${{ secrets.FORK_PAT || github.token }}
+      - id: merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            git fetch --no-tags "$UPSTREAM" 'refs/tags/v*:refs/upstream-tags/v*'
+            latest="$(git for-each-ref --format='%(refname:lstrip=2)' refs/upstream-tags \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+            echo "newest upstream release: $latest"
+            if ! git merge --no-edit "refs/upstream-tags/$latest"; then
+              echo "::error::merging upstream $latest into lazygit conflicts: merge it locally, resolve and push lazygit"
+              exit 1
+            fi
+            git push origin HEAD:lazygit
+          fi
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            if [[ "${latest:-}" != "v$version" ]]; then
+              echo "::error::workspace version $version does not match upstream $latest"
+              exit 1
+            fi
+            if [[ "$FORCE" == true ]] || ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              publish=true
+            fi
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "version $version, publish: $publish"
+
+  locales:
+    needs: sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync.outputs.sha }}
+          persist-credentials: false
+      - run: node scripts/check-locales.mjs
+
+  windows:
+    needs: sync
+    if: github.event_name == 'push' || needs.sync.outputs.publish == 'true'
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.sync.outputs.version }}
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-lazygit
+      - run: cargo clippy -p gentle-shell-gpui --all-targets --locked -- -D warnings
+      - run: cargo test -p gentle-shell-gpui --locked
+      - name: Package Windows zip and installer
+        if: needs.sync.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          cargo --config packaging/windows/cargo-config.toml build --profile dist --locked -p gentle-shell-gpui -p gentle-shell-server --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "target/$env:TARGET/dist/gentle-shell-gpui.exe"
+          $server = "target/$env:TARGET/dist/gentle-shell-server.exe"
+          & ./packaging/windows/check-runtime.ps1 -Exe $exe -Version $env:VERSION
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Force -Path $exe, $server `
+            -DestinationPath "dist/gentle-shell-gpui-$env:VERSION-windows-x86_64.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $iscc "/DAppVersion=$env:VERSION" `
+            "/DSourceExe=$((Resolve-Path $exe).Path)" `
+            "/DServerExe=$((Resolve-Path $server).Path)" `
+            "/DOutputDir=$((Resolve-Path dist).Path)" `
+            "/DIconFile=$((Resolve-Path packaging/icons/icon.ico).Path)" `
+            packaging/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - if: needs.sync.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            dist/gentle-shell-gpui-${{ env.VERSION }}-windows-x86_64.zip
+            dist/gentle-shell-gpui-${{ env.VERSION }}-windows-x86_64-setup.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [sync, locales, windows]
+    if: needs.sync.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.sync.outputs.version }}
+      SHA: ${{ needs.sync.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync.outputs.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: dist
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum "gentle-shell-gpui-$VERSION-windows-x86_64.zip" \
+            "gentle-shell-gpui-$VERSION-windows-x86_64-setup.exe" > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish release
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          gh release delete "$tag" --yes --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          # The fork copied upstream's tags: point this one at the merged commit.
+          git tag -f "$tag" "$SHA"
+          git push -f origin "refs/tags/$tag"
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Gentle Shell $VERSION + LazyGit" \
+            --notes "Upstream $tag with the LazyGit tab. Upstream notes: https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/tag/$tag"
