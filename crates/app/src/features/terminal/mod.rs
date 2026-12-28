@@ -382,6 +382,11 @@ fn login_shell() -> (String, Vec<String>) {
     (program, Vec::new())
 }
 
+/// `lazygit`, found on the PATH, for the Git panel's LazyGit tab.
+fn lazygit_program() -> (String, Vec<String>) {
+    ("lazygit".to_string(), Vec::new())
+}
+
 /// The syntax the shell a `program` of this computer starts as reads.
 fn local_shell_kind(program: &str) -> ShellKind {
     if cfg!(windows) {
@@ -642,6 +647,11 @@ impl TerminalView {
     /// the workspace runs its agents and terminal panes.
     pub fn new_local(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::build(Launch::Pty(cwd, None, login_shell), window, cx)
+    }
+
+    /// `lazygit` on this computer in `cwd`, for the Git panel's LazyGit tab.
+    pub fn new_lazygit(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(Launch::Pty(cwd, None, lazygit_program), window, cx)
     }
 
     /// A shell of this computer in `cwd` that runs `shell` instead of the

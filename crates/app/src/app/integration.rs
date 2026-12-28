@@ -214,7 +214,7 @@ pub fn attach_sidebar(
                 WorkspaceEvent::FocusSidebar(target) => {
                     let _ = visible.update(cx, |tree, cx| match target {
                         SidebarFocus::Files => tree.focus_files(window, cx),
-                        SidebarFocus::Changes => tree.focus_changes(window, cx),
+                        SidebarFocus::Changes => tree.focus_lazygit(window, cx),
                     });
                 }
                 _ => {}

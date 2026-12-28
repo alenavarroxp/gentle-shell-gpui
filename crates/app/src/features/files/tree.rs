@@ -26,6 +26,7 @@ use super::ops::{self, ClipMode};
 use super::refs::{RefsEvent, RefsView};
 use super::{FileDrag, file_icon, status_color};
 use crate::features::git::{self, Folder, GitSnapshot};
+use crate::features::terminal::{TerminalEvent, TerminalView};
 use crate::platform::{ides, trash};
 use crate::shared::{language, themes, ui};
 
@@ -159,8 +160,15 @@ pub enum FileTreeEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Files,
+    LazyGit,
     Changes,
     Branches,
+}
+
+/// The LazyGit tab's terminal, running `lazygit` in the tree's folder.
+struct LazyGit {
+    view: Entity<TerminalView>,
+    _events: Subscription,
 }
 
 #[derive(Clone)]
@@ -221,6 +229,10 @@ pub struct FileTreeView {
     name: SharedString,
     tab: Tab,
     last_git_tab: Tab,
+    /// The Git tab's last section: Changes or Branches.
+    last_git_section: Tab,
+    /// Started the first time the LazyGit tab shows; `None` once it exits.
+    lazygit: Option<LazyGit>,
     original_tabs: bool,
     integrated_history: bool,
     /// Loaded listings by folder; folders load when first expanded.
@@ -379,7 +391,9 @@ impl FileTreeView {
             root,
             name,
             tab: Tab::Files,
-            last_git_tab: Tab::Changes,
+            last_git_tab: Tab::LazyGit,
+            last_git_section: Tab::Changes,
+            lazygit: None,
             original_tabs: true,
             integrated_history: false,
             children: HashMap::new(),
@@ -437,7 +451,7 @@ impl FileTreeView {
                         return None;
                     }
                     (shown
-                        && matches!(this.tab, Tab::Files | Tab::Changes)
+                        && matches!(this.tab, Tab::Files | Tab::Changes | Tab::LazyGit)
                         && this.remote.is_none())
                     .then(|| this.git_job())
                 }) else {
@@ -765,11 +779,56 @@ impl FileTreeView {
     }
 
     pub fn select_sidebar_tool(&mut self, git: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = if git { self.last_git_tab } else { Tab::Files };
+        let tab = match (git, self.last_git_tab) {
+            (false, _) => Tab::Files,
+            // LazyGit runs on this computer: another machine's folder keeps Git.
+            (true, Tab::LazyGit) if !self.lazygit_available() => self.last_git_section,
+            (true, tab) => tab,
+        };
         self.set_tab(tab, window, cx);
     }
 
+    /// LazyGit runs only in a folder of this computer.
+    fn lazygit_available(&self) -> bool {
+        self.remote.is_none() && self.there.is_none()
+    }
+
+    fn start_lazygit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lazygit.is_some() || !self.lazygit_available() {
+            return;
+        }
+        let root = self.local_root().to_path_buf();
+        let view = cx.new(|cx| TerminalView::new_lazygit(root, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, _, cx| {
+            if let TerminalEvent::Exited = event {
+                this.lazygit = None;
+                cx.notify();
+            }
+        });
+        self.lazygit = Some(LazyGit {
+            view,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Show the LazyGit tab and focus its terminal; another machine's
+    /// folder shows Changes instead.
+    pub fn focus_lazygit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.lazygit_available() {
+            self.focus_changes(window, cx);
+            return;
+        }
+        self.set_tab(Tab::LazyGit, window, cx);
+        if let Some(lazygit) = &self.lazygit {
+            lazygit.view.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab == Tab::LazyGit {
+            self.start_lazygit(window, cx);
+        }
         if self.tab == tab {
             return;
         }
@@ -777,6 +836,9 @@ impl FileTreeView {
         self.tab = tab;
         if tab != Tab::Files {
             self.last_git_tab = tab;
+        }
+        if matches!(tab, Tab::Changes | Tab::Branches) {
+            self.last_git_section = tab;
         }
         if tab == Tab::Files {
             self.refresh(cx);
@@ -2306,8 +2368,54 @@ impl FileTreeView {
         let active = self.tab == tab;
         let label = language::text(cx, label_key);
         ui::sidebar_section_tab(icon, label, count, active)
-            .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if tab == Tab::LazyGit {
+                    this.focus_lazygit(window, cx)
+                } else {
+                    this.set_tab(tab, window, cx)
+                }
+            }))
             .test_support()
+    }
+
+    /// The LazyGit tab's body: its terminal, or a way to start it again.
+    fn render_lazygit(&self, cx: &mut Context<Self>) -> AnyElement {
+        let notice = || {
+            v_flex()
+                .debug_selector(|| "lazygit-notice".into())
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+        };
+        if !self.lazygit_available() {
+            return notice()
+                .child(Icon::new(IconName::Monitor).small())
+                .child(language::text(cx, "files.tree.lazygit.remote"))
+                .into_any_element();
+        }
+        match &self.lazygit {
+            Some(lazygit) => div()
+                .debug_selector(|| "lazygit-terminal".into())
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(lazygit.view.clone())
+                .into_any_element(),
+            None => notice()
+                .child(language::text(cx, "files.tree.lazygit.exited"))
+                .child(
+                    ActionButton::new("lazygit-restart")
+                        .small()
+                        .icon(Icon::new(IconName::SquareTerminal))
+                        .label(language::text(cx, "files.tree.lazygit.restart"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_lazygit(window, cx);
+                        })),
+                )
+                .into_any_element(),
+        }
     }
 }
 
@@ -2425,6 +2533,32 @@ impl Render for FileTreeView {
             (Tab::Changes, _) | (_, None) => self.changes.read(cx).change_count(),
             (_, Some(state)) => state.as_ref().map_or(0, |s| s.shown().files.len()),
         };
+        let in_git = matches!(self.tab, Tab::Changes | Tab::Branches);
+        // The Git tab's own sections, under the main tabs.
+        let git_sections = in_git.then(|| {
+            h_flex()
+                .id("files-tree-git-sections")
+                .role(Role::TabList)
+                .aria_label(language::text(cx, "files.tree.tab.git"))
+                .flex_none()
+                .px_2()
+                .pb_1p5()
+                .gap_1()
+                .child(self.tab_button(
+                    Tab::Changes,
+                    IconName::Diff,
+                    "files.tree.tab.changes",
+                    change_count,
+                    cx,
+                ))
+                .child(self.tab_button(
+                    Tab::Branches,
+                    IconName::GitBranch,
+                    "files.tree.tab.branches",
+                    0,
+                    cx,
+                ))
+        });
         let tabs = h_flex()
             .id("files-tree-tabs")
             .role(Role::TabList)
@@ -2437,19 +2571,25 @@ impl Render for FileTreeView {
                 d.child(self.tab_button(Tab::Files, IconName::Files, "files.tree.tab.files", 0, cx))
             })
             .child(self.tab_button(
-                Tab::Changes,
-                IconName::Diff,
-                "files.tree.tab.changes",
-                change_count,
-                cx,
-            ))
-            .child(self.tab_button(
-                Tab::Branches,
-                IconName::GitBranch,
-                "files.tree.tab.branches",
+                Tab::LazyGit,
+                IconName::SquareTerminal,
+                "files.tree.tab.lazygit",
                 0,
                 cx,
             ))
+            .child(
+                ui::sidebar_section_tab(
+                    IconName::GitBranch,
+                    language::text(cx, "files.tree.tab.git"),
+                    change_count,
+                    in_git,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let section = this.last_git_section;
+                    this.set_tab(section, window, cx)
+                }))
+                .test_support(),
+            )
             .when(self.integrated_history || !self.original_tabs, |d| {
                 d.child(
                     ui::sidebar_section_tab(
@@ -2604,6 +2744,7 @@ impl Render for FileTreeView {
             .min_h_0()
             .child(header)
             .when(self.original_tabs || !files, |d| d.child(tabs))
+            .children(git_sections)
             .children(search)
             .child(match (self.tab, git_unavailable) {
                 (Tab::Files, _) => match files_unavailable {
@@ -2611,6 +2752,7 @@ impl Render for FileTreeView {
                     None => self.render_files(cx),
                 },
                 (_, Some(reason)) => unavailable(reason).flex_1().into_any_element(),
+                (Tab::LazyGit, None) => self.render_lazygit(cx),
                 (Tab::Changes, None) => div()
                     .flex_1()
                     .min_h_0()
