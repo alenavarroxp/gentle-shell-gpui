@@ -3215,7 +3215,7 @@ impl Render for SessionView {
             .children(veil.then(|| self.render_drop_veil(cx)));
 
         // A conversation image shown larger, over the whole tab.
-        let image_viewer = self.render_image_viewer(cx);
+        let image_viewer = self.render_image_viewer(window, cx);
 
         // A node, so a dialog's highlighted option, under the focused
         // session, can claim it (`aria_active_descendant`).

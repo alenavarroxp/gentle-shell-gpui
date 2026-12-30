@@ -174,8 +174,9 @@ impl ImageViewer {
 
     /// Fit the image the first time the viewer's size is known, and again
     /// on a resize until it is zoomed or moved by hand.
-    fn place(&mut self) {
-        let Some(view) = self.view_size() else {
+    /// `window` is the window size, used until the viewer has been laid out.
+    fn place(&mut self, window: Option<(f32, f32)>) {
+        let Some(view) = self.view_size().or(window) else {
             return;
         };
         if self.placement.is_none() || (!self.touched && self.fitted_for != Some(view)) {
@@ -188,7 +189,7 @@ impl ImageViewer {
         self.touched = false;
         self.fitted_for = None;
         self.placement = None;
-        self.place();
+        self.place(None);
     }
 
     fn zoom_center(&mut self, factor: f32) {
@@ -276,10 +277,12 @@ impl SessionView {
     /// The open viewer, over the whole tab.
     pub(in crate::features::session) fn render_image_viewer(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let viewer = self.live.image_viewer.as_mut()?;
-        viewer.place();
+        let size = window.viewport_size();
+        viewer.place(Some((f32::from(size.width), f32::from(size.height))));
         let placement = viewer.placement;
         let dragging = viewer.drag.as_ref().is_some_and(|d| d.moved);
         let bounds = viewer.bounds.clone();
