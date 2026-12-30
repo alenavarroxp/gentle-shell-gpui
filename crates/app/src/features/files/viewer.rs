@@ -58,6 +58,8 @@ enum Body {
     Loading,
     Code(Entity<EditorState>),
     Diff(Entity<DiffState>),
+    /// A picture file of this computer's, drawn whole to fit the pane.
+    Image(PathBuf),
     Notice {
         icon: IconName,
         title: SharedString,
@@ -253,6 +255,15 @@ impl FileView {
             diff_wrap: None,
             remote: None,
         };
+        // A picture shows as one, not as a binary file's notice.
+        if is_image(&this.path)
+            && let Ok(meta) = fs::metadata(&this.path)
+            && meta.is_file()
+        {
+            this.meta.size = Some(meta.len());
+            this.body = Body::Image(this.path.clone());
+            return this;
+        }
         // Stat before reading: a write in between shows up as a change.
         let stamp = stamp_of(&this.path);
         match read_text(&this.path, false) {
@@ -1750,6 +1761,15 @@ impl Render for FileView {
                 .soft_wrap(self.diff_wraps())
                 .size_full()
                 .into_any_element(),
+            Body::Image(path) => div()
+                .size_full()
+                .p_4()
+                .child(
+                    img(path.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
             Body::Notice {
                 icon,
                 title,
@@ -2065,6 +2085,16 @@ fn rope_lines(text: &Rope) -> usize {
     }
 }
 
+/// Pictures the pane draws instead of reading as text: by extension, the
+/// raster formats GPUI decodes. SVG stays text (its source is code).
+fn is_image(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
 /// Files the pane can render: by extension, as editors and forges do.
 fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|ext| {
@@ -2188,15 +2218,25 @@ fn open_link(
 /// `None` for URLs with a scheme other than `file:`, and for bare anchors.
 fn local_target(dir: &Path, url: &str) -> Option<PathBuf> {
     let url = url.trim();
-    let rest = match url.strip_prefix("file://") {
-        Some(rest) => rest,
+    let (rest, file_url) = match url.strip_prefix("file://") {
+        Some(rest) => (rest, true),
         None if has_scheme(url) => return None,
-        None => url,
+        None => (url, false),
     };
     let end = rest.find(['?', '#']).unwrap_or(rest.len());
-    let path = percent_decode(&rest[..end]);
+    let mut path = percent_decode(&rest[..end]);
+    // `file:///C:/a.png` names `C:/a.png` on Windows, not `/C:/a.png`.
+    if file_url && cfg!(windows) && drive_after_slash(&path) {
+        path.remove(0);
+    }
     // An absolute path replaces `dir`.
     (!path.is_empty()).then(|| dir.join(path))
+}
+
+/// `path` is `/X:` and more: a `file:` URL's Windows drive.
+fn drive_after_slash(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':'
 }
 
 /// `url` starts with a URL scheme (`https:`, `mailto:`). A single letter is
@@ -2618,7 +2658,7 @@ mod tests {
     use gpui_kit::{ImageSource, Resource, SharedUri};
 
     use super::{
-        EmbeddedImages, Outside, Rope, atomic_write, data_image, has_scheme, is_markdown,
+        EmbeddedImages, Outside, Rope, atomic_write, data_image, has_scheme, is_image, is_markdown,
         local_target, looks_binary, offline_image, outside_write, parse_patch, percent_decode,
         read_text, rope_lines, save_rope, scroll_share, status_key, untracked_patch,
     };
@@ -2877,6 +2917,37 @@ Binary files a/logo.png and b/logo.png differ
         assert!(!has_scheme("C:/repo/a.md") && !has_scheme("a.md"));
         assert_eq!(percent_decode("%E2%9C%93 100%"), "✓ 100%");
         assert_eq!(percent_decode("%FF"), "%FF");
+    }
+
+    #[test]
+    fn image_files_by_extension() {
+        for name in ["a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.bmp"] {
+            assert!(is_image(std::path::Path::new(name)), "{name}");
+        }
+        for name in ["logo.svg", "main.rs", "png", "blob.bin"] {
+            assert!(!is_image(std::path::Path::new(name)), "{name}");
+        }
+    }
+
+    /// A `file:` URL with a Windows drive names that drive's path, so the
+    /// image loads offline instead of being dropped as `/C:/…`.
+    #[cfg(windows)]
+    #[test]
+    fn file_urls_with_a_drive_resolve_to_it() {
+        let dir = std::path::Path::new("C:/repo/docs");
+        assert_eq!(
+            local_target(dir, "file:///C:/a.png"),
+            Some(PathBuf::from("C:/a.png"))
+        );
+        assert_eq!(
+            local_target(dir, "file:///d:/my%20dir/b.png#x"),
+            Some(PathBuf::from("d:/my dir/b.png"))
+        );
+        let embedded = EmbeddedImages::default();
+        assert!(matches!(
+            offline_image(&embedded, &SharedUri::from("file:///C:/a.png")),
+            Some(ImageSource::Resource(Resource::Path(_)))
+        ));
     }
 
     #[test]
@@ -3271,6 +3342,44 @@ Binary files a/logo.png and b/logo.png differ
             assert!(view.remote.is_none());
             assert_eq!(view.machine_folder(), None);
         });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A picture here opens as one, drawn to fit, not as a binary file's
+    /// notice; any other binary file still says it is one.
+    #[gpui::test]
+    fn an_image_here_shows_as_a_picture(cx: &mut gpui_kit::TestAppContext) {
+        use base64::Engine as _;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = temp_dir("image-here");
+        let png = super::BASE64
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        let path = dir.join("logo.png");
+        fs::write(&path, &png).unwrap();
+        let opened = path.clone();
+        let (view, cx_image) =
+            cx.add_window_view(move |window, cx| super::FileView::open(opened, window, cx));
+        assert_eq!(notice(&view, cx_image), None);
+        view.read_with(cx_image, |view, _| {
+            assert!(
+                matches!(&view.body, super::Body::Image(shown) if *shown == path),
+                "shown as a picture"
+            );
+            assert_eq!(view.meta.size, Some(png.len() as u64));
+            assert!(view.edit.is_none(), "nothing to edit");
+        });
+
+        let blob = dir.join("blob.bin");
+        fs::write(&blob, [0u8, 1, 2]).unwrap();
+        let (view, cx_blob) =
+            cx.add_window_view(move |window, cx| super::FileView::open(blob, window, cx));
+        assert_eq!(
+            notice(&view, cx_blob).map(|n| n.0),
+            Some("Binary file".to_string())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
