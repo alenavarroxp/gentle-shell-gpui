@@ -373,6 +373,8 @@ The composer's microphone button, or Ctrl+Shift+Space, writes what you say in yo
 
 Attach files and images with 📎, by pasting (screenshots or copied files), by dragging them from the sidebar's file tree, or by dropping them anywhere on the agent tab: while a file is dragged over it, the tab veils itself (inbox icon and "Drop files here"). Images go to the agent with the prompt: PNG, JPEG, GIF and WebP as they are; BMP and TIFF (what Windows' Snipping Tool and Print Screen copy) are converted to PNG. Any other file goes by path, and the agent reads it with its own tools. Folders are refused.
 
+Click an image in the conversation (one you sent, or a tool's screenshot) to see it larger over the tab, fitted to it: the wheel (or ⌘/Ctrl + wheel, or a pinch) zooms around the pointer, `+`/`-` and the buttons zoom around the middle, dragging moves it, `0` or the fit button fits it again and a double-click toggles fitted and actual size; Esc, ✕ or a click outside the image closes it. Images an answer shows from a local path or a `data:` URL load as a sent message's do (not in a tab of another machine, whose paths aren't this computer's).
+
 <details>
 <summary><kbd>More</kbd> <strong>Formats, file tiles and paste chips</strong></summary>
 

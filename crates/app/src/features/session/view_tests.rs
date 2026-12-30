@@ -3924,6 +3924,75 @@ fn a_sent_strip_is_one_row_of_equal_tiles(cx: &mut TestAppContext) {
     );
 }
 
+/// A conversation with one sent image, `user-image-0-0`.
+fn sent_image(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let slot = slot.clone();
+        move |window, cx| {
+            let session = cx.new(|cx| {
+                let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.transcript
+                    .items
+                    .push(gentle_core::transcript::Item::User {
+                        text: "Mira".to_string(),
+                        images: vec![gentle_core::transcript::UserImage::new(
+                            "image/png",
+                            "iVBORw0KGgo=".into(),
+                        )],
+                    });
+                view.sync_view(cx);
+                view
+            });
+            *slot.borrow_mut() = Some(session.clone());
+            gpui_kit::base::Root::new(cx.new(|_| Selectable(session)), window, cx)
+        }
+    });
+    cx.run_until_parked();
+    let view = slot.borrow_mut().take().expect("the session");
+    (view, cx)
+}
+
+/// S10: clicking an image in the conversation shows it larger over the tab,
+/// with the keyboard; Esc closes it.
+#[gpui::test]
+fn clicking_a_sent_image_opens_the_viewer_and_escape_closes_it(cx: &mut TestAppContext) {
+    let (_view, cx) = sent_image(cx);
+    assert!(!drawn(cx, "image-viewer"));
+    click(cx, "user-image-0-0");
+    assert!(drawn(cx, "image-viewer"), "the viewer opens");
+    assert!(drawn(cx, "image-viewer-image"), "with the image, fitted");
+    assert!(drawn(cx, "image-viewer-close"));
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn(cx, "image-viewer"), "Esc closes it");
+}
+
+/// S10: the viewer zooms with its buttons and closes from a click on the
+/// scrim around the image, never from one on the image.
+#[gpui::test]
+fn the_image_viewer_zooms_and_closes_on_the_scrim(cx: &mut TestAppContext) {
+    let (_view, cx) = sent_image(cx);
+    click(cx, "user-image-0-0");
+    let fitted = bounds(cx, "image-viewer-image");
+    click(cx, "image-viewer-zoom-in");
+    let zoomed = bounds(cx, "image-viewer-image");
+    assert!(zoomed.size.width > fitted.size.width, "zoom in grows it");
+    click(cx, "image-viewer-fit");
+    assert_eq!(bounds(cx, "image-viewer-image"), fitted, "fit puts it back");
+    click(cx, "image-viewer-image");
+    assert!(drawn(cx, "image-viewer"), "a click on the image keeps it");
+    let viewer = bounds(cx, "image-viewer");
+    let corner = viewer.origin + gpui_kit::point(px(4.), px(4.));
+    assert!(!fitted.contains(&corner));
+    cx.simulate_click(corner, Modifiers::none());
+    assert!(!drawn(cx, "image-viewer"), "a click on the scrim closes it");
+}
+
 /// S13: the composer's strip is even the same way: an attached image and two
 /// files draw tiles of one size, on one row.
 #[gpui::test]

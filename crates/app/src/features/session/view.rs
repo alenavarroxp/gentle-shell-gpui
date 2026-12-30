@@ -36,6 +36,7 @@ mod dialogs;
 mod editor_keys;
 mod effort;
 mod history_picker;
+mod image_viewer;
 mod links;
 mod live;
 mod model_picker;
@@ -508,6 +509,9 @@ impl SessionView {
         cx: &Context<Self>,
     ) -> ContextMenu<Stateful<Div>> {
         let diagrams = self.diagrams.clone();
+        let embedded = self.bubble_images.clone();
+        // A remote answer's local paths are the host's, never this computer's.
+        let local = !self.is_remote();
         let blocks = if has_mermaid(text) {
             gentle_core::markdown::mermaid_blocks(text).len()
         } else {
@@ -572,6 +576,7 @@ impl SessionView {
                     }
                     .unwrap_or_else(|| text[segment.range.clone()].to_string());
                     let diagrams = diagrams.clone();
+                    let embedded = embedded.clone();
                     let view = TextView::markdown(
                         SharedString::from(format!(
                             "answer-segment-{}-{}-{}-{}",
@@ -583,9 +588,7 @@ impl SessionView {
                     .on_link_click(links::on_link_click(cx.entity().downgrade()))
                     .style(ui::prose_style())
                     .list_style(ui::prose_list_style())
-                    .image_source(move |uri| {
-                        diagrams.image(uri).unwrap_or_else(|| uri.clone().into())
-                    })
+                    .image_source(move |uri| answer_image(&diagrams, &embedded, local, uri))
                     .when(!self.is_remote(), local_paths);
                     column = if code {
                         if let Some(block) = block {
@@ -741,9 +744,7 @@ impl SessionView {
             _ => {
                 column = column.child(
                     prose(cx.entity().downgrade(), state)
-                        .image_source(move |uri| {
-                            diagrams.image(uri).unwrap_or_else(|| uri.clone().into())
-                        })
+                        .image_source(move |uri| answer_image(&diagrams, &embedded, local, uri))
                         .when(!self.is_remote(), local_paths),
                 );
             }
@@ -1472,8 +1473,16 @@ impl SessionView {
                 let open = self.expanded.contains(&key);
                 let toggle = self.bubble_toggle(shown, key, open, cx);
                 let skill = self.skill_row(ix, shown, cx);
-                let bubble =
-                    user_bubble(ix, shown, images, open, toggle, skill, &self.bubble_images);
+                let bubble = user_bubble(
+                    ix,
+                    shown,
+                    images,
+                    open,
+                    toggle,
+                    skill,
+                    &self.bubble_images,
+                    Some(self.image_opener(cx)),
+                );
                 if shown.markdown.trim().is_empty() && shown.skill.is_none() {
                     return bubble.into_any_element();
                 }
@@ -2101,10 +2110,18 @@ impl SessionView {
                 },
                 |this, images| {
                     // A page screenshot, whole: its width, at most 360 px high.
-                    this.child(v_flex().px_3().pb_2().gap_2().children(images.iter().map(
-                        |image| {
+                    // A click shows it larger ([`image_viewer`]).
+                    let opener = self.image_opener(cx);
+                    this.child(v_flex().px_3().pb_2().gap_2().children(
+                        images.iter().enumerate().map(|(n, image)| {
                             match self.image_cache.get(image) {
                                 Some(image) => div()
+                                    .id(SharedString::from(format!("tool-image-{ix}-{n}")))
+                                    .debug_selector(move || format!("tool-image-{ix}-{n}"))
+                                    .role(Role::Button)
+                                    .aria_label(opener.label.clone())
+                                    .cursor_pointer()
+                                    .on_click(opener.on_click(image.clone()))
                                     .w_full()
                                     .rounded_lg()
                                     .overflow_hidden()
@@ -2115,11 +2132,13 @@ impl SessionView {
                                             .w_full()
                                             .max_h(rems(360. / 16.))
                                             .object_fit(ObjectFit::Contain),
-                                    ),
-                                None => image_tile(None, rems(160. / 16.), rems(100. / 16.)),
+                                    )
+                                    .into_any_element(),
+                                None => image_tile(None, rems(160. / 16.), rems(100. / 16.))
+                                    .into_any_element(),
                             }
-                        },
-                    )))
+                        }),
+                    ))
                 },
             )
             .child(status_footer(spec.status, duration, cx))
@@ -2785,6 +2804,7 @@ impl SessionView {
                     toggle,
                     skill,
                     &self.bubble_images,
+                    Some(self.image_opener(cx)),
                 );
                 self.list
                     .appear(("item", base), now, div().w_full().child(bubble))
@@ -3194,6 +3214,9 @@ impl Render for SessionView {
             // No `occlude()`: a drop anywhere on the tab must still reach it.
             .children(veil.then(|| self.render_drop_veil(cx)));
 
+        // A conversation image shown larger, over the whole tab.
+        let image_viewer = self.render_image_viewer(cx);
+
         // A node, so a dialog's highlighted option, under the focused
         // session, can claim it (`aria_active_descendant`).
         h_flex()
@@ -3220,6 +3243,7 @@ impl Render for SessionView {
             })
             .children(self.genui.render_pinned(cx))
             .children(self.render_link_menu())
+            .children(image_viewer)
     }
 }
 
@@ -3843,7 +3867,8 @@ fn message_body(text: &str) -> &str {
 /// shortcut, like an answer's; `ix` keys its selection. Images its Markdown
 /// shows load only from `data:` URLs (decoded into `embedded`) and local
 /// files: one linked on the network shows nothing, so a message fetches
-/// nothing.
+/// nothing. A click on an image shows it larger when `opener` is given.
+#[allow(clippy::too_many_arguments)]
 fn user_bubble(
     ix: usize,
     shown: &BubbleText,
@@ -3852,6 +3877,7 @@ fn user_bubble(
     toggle: Option<Stateful<Div>>,
     skill: Option<(bool, Stateful<Div>)>,
     embedded: &Arc<crate::features::files::EmbeddedImages>,
+    opener: Option<ImageOpener>,
 ) -> Div {
     let markdown = shown.visible(open);
     let files = &shown.files;
@@ -3887,9 +3913,21 @@ fn user_bubble(
                         .items_center()
                         .gap_2()
                         .children(images.into_iter().enumerate().map(|(n, image)| {
-                            image_tile(image, rems(160. / 16.), rems(120. / 16.))
-                                .debug_selector(move || format!("user-image-{ix}-{n}"))
-                                .child(number_badge(n + 1))
+                            let tile =
+                                image_tile(image.clone(), rems(160. / 16.), rems(120. / 16.))
+                                    .debug_selector(move || format!("user-image-{ix}-{n}"))
+                                    .child(number_badge(n + 1));
+                            // A click shows it larger ([`image_viewer`]).
+                            match (image, &opener) {
+                                (Some(image), Some(opener)) => tile
+                                    .id(SharedString::from(format!("user-image-{ix}-{n}")))
+                                    .role(Role::Button)
+                                    .aria_label(opener.label.clone())
+                                    .cursor_pointer()
+                                    .on_click(opener.on_click(image))
+                                    .into_any_element(),
+                                _ => tile.into_any_element(),
+                            }
                         }))
                         .children(files.iter().enumerate().map(|(n, path)| {
                             let (_, name) = ui::split_path(std::path::Path::new(&path[..]));
@@ -4061,6 +4099,58 @@ fn extension_caps(name: &str) -> Option<String> {
     let (stem, ext) = name.rsplit_once('.')?;
     let short = !ext.is_empty() && ext.chars().count() <= 6;
     (short && !stem.is_empty()).then(|| ext.to_uppercase())
+}
+
+/// What a click on a conversation image does: show it larger over the tab
+/// ([`image_viewer`]); `label` names that for assistive technology.
+#[derive(Clone)]
+pub(super) struct ImageOpener {
+    view: WeakEntity<SessionView>,
+    label: SharedString,
+}
+
+impl ImageOpener {
+    fn on_click(
+        &self,
+        image: Arc<Image>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let view = self.view.clone();
+        move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.open_image_viewer(image.clone(), window, cx)
+            });
+        }
+    }
+}
+
+impl SessionView {
+    fn image_opener(&self, cx: &Context<Self>) -> ImageOpener {
+        ImageOpener {
+            view: cx.entity().downgrade(),
+            label: language::text(cx, "session.image_viewer.open").into(),
+        }
+    }
+}
+
+/// Where an image in an answer loads from: a drawn Mermaid diagram, then
+/// (as a sent message's do, [`crate::features::files::offline_image`]) a
+/// `data:` URL decoded into `embedded` or, when the files are this
+/// computer's (`local`), a local file; anything else (a web address) as the
+/// URL it is.
+fn answer_image(
+    diagrams: &crate::features::files::MermaidDiagrams,
+    embedded: &crate::features::files::EmbeddedImages,
+    local: bool,
+    uri: &SharedUri,
+) -> ImageSource {
+    diagrams
+        .image(uri)
+        .or_else(|| {
+            (local || uri.starts_with("data:"))
+                .then(|| crate::features::files::offline_image(embedded, uri))
+                .flatten()
+        })
+        .unwrap_or_else(|| uri.clone().into())
 }
 
 /// An image source that fails at once, without loading anything: the
@@ -4571,6 +4661,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     ))
             }
         }
@@ -4679,6 +4770,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     )))
             }
         }
@@ -4736,6 +4828,7 @@ mod tests {
                         None,
                         None,
                         &Default::default(),
+                        None,
                     ))
             }
         }
@@ -5018,6 +5111,7 @@ mod tests {
                     None,
                     Some((self.0, gpui_kit::div().id("skill-toggle").child("docs"))),
                     &Default::default(),
+                    None,
                 ))
             }
         }

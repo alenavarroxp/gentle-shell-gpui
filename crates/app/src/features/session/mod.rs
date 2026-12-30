@@ -1503,7 +1503,7 @@ impl SessionView {
         }
     }
 
-    /// Esc: close what's open (the session information card, the effort
+    /// Esc: close what's open (an image shown larger, the session information card, the effort
     /// picker, the Agents panel, then a dialog, then an
     /// expanded generative UI surface that doesn't have the keyboard; the
     /// `/` menu and the model picker close earlier, from the composer), and
@@ -1521,7 +1521,9 @@ impl SessionView {
             .live
             .escape_closed
             .is_some_and(|at| now.duration_since(at) < ESCAPE_SETTLE);
-        let closed = if self.usage.context_details_open {
+        let closed = if self.close_image_viewer(window, cx) {
+            true
+        } else if self.usage.context_details_open {
             self.usage.context_details_open = false;
             self.usage.session_details_expanded = false;
             self.focus_composer(window, cx);
