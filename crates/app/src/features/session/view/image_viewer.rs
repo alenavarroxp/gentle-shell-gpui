@@ -124,7 +124,7 @@ impl Placement {
 /// the viewer's own size.
 fn natural_size(image: &Image) -> Option<(f32, f32)> {
     let size = imagesize::blob_size(&image.bytes).ok()?;
-    (size.width > 0 && size.height > 0).then(|| (size.width as f32, size.height as f32))
+    (size.width > 0 && size.height > 0).then_some((size.width as f32, size.height as f32))
 }
 
 /// The open viewer.
