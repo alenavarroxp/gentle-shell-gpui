@@ -1,4 +1,5 @@
-//! Emulators and simulators: what the device hub lists, and the shell
+//! Emulators, simulators and physical Android phones: what the device hub
+//! lists, and the shell
 //! commands in an agent's tool calls that start or drive one. Pure data and
 //! parsers; the app runs the hub and shows the devices.
 
@@ -36,11 +37,12 @@ impl State {
     }
 }
 
-/// One emulator or simulator the panel can show.
+/// One emulator, simulator or physical phone the panel can show.
 ///
 /// Android AVDs that are not running have the AVD name as `id` (there is no
 /// serial yet); once booted the same AVD appears with the adb serial as `id`
 /// and the AVD name as `name`. iOS simulators keep their UDID throughout.
+/// A physical Android phone (connected over adb) has its adb serial as `id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub platform: Platform,
@@ -49,15 +51,25 @@ pub struct Device {
     pub state: State,
     /// The OS version, when the source reports one (iOS runtimes do).
     pub os: Option<String>,
+    /// A real phone, not an emulator or simulator: the app never boots or
+    /// shuts it down.
+    pub physical: bool,
 }
 
 impl Device {
-    /// A stable key for the selection: the AVD name or the simulator UDID.
+    /// A stable key for the selection: the AVD name, the simulator UDID, or
+    /// a physical phone's adb serial (two phones of one model share a name).
     pub fn key(&self) -> String {
         match self.platform {
-            Platform::Android => self.name.clone(),
-            Platform::Ios => self.id.clone(),
+            Platform::Android if !self.physical => self.name.clone(),
+            Platform::Android | Platform::Ios => self.id.clone(),
         }
+    }
+
+    /// Whether the app may boot or shut the device down: emulators and
+    /// simulators yes, a physical phone never.
+    pub fn can_power(&self) -> bool {
+        !self.physical
     }
 
     pub fn subtitle(&self) -> String {
@@ -129,8 +141,8 @@ pub fn sort_devices(devices: &mut [Device]) {
 /// The device hub's `GET /api/devices` (`{simulators, emulators, errors}`),
 /// plus the AVDs `emulator -list-avds` knows that the hub doesn't list (it
 /// only lists emulators that are running or were used before). Physical
-/// devices are left out. Booted devices are `Ready`: the hub reports no boot
-/// progress. The second list is what the hub couldn't read (no Xcode, …).
+/// Android phones (adb state `device`) are kept, flagged `physical`. Booted
+/// devices are `Ready`: the hub reports no boot progress. The second list is what the hub couldn't read (no Xcode, …).
 pub fn hub_devices(json: &str, avds: &[String]) -> Result<(Vec<Device>, Vec<String>), String> {
     let value: serde_json::Value = serde_json::from_str(json)
         .map_err(|e| format!("The device hub's list is unreadable: {e}"))?;
@@ -140,9 +152,6 @@ pub fn hub_devices(json: &str, avds: &[String]) -> Result<(Vec<Device>, Vec<Stri
         ("emulators", Platform::Android),
     ] {
         for device in value[key].as_array().into_iter().flatten() {
-            if device["physical"] == true {
-                continue;
-            }
             let (Some(id), Some(name)) = (device["id"].as_str(), device["name"].as_str()) else {
                 continue;
             };
@@ -159,13 +168,14 @@ pub fn hub_devices(json: &str, avds: &[String]) -> Result<(Vec<Device>, Vec<Stri
                     .as_str()
                     .filter(|v| !v.is_empty())
                     .map(str::to_string),
+                physical: device["physical"] == true,
             });
         }
     }
     for avd in avds {
         let listed = devices
             .iter()
-            .any(|d| d.platform == Platform::Android && same_avd(&d.name, avd));
+            .any(|d| d.platform == Platform::Android && !d.physical && same_avd(&d.name, avd));
         if !listed {
             devices.push(Device {
                 platform: Platform::Android,
@@ -173,6 +183,7 @@ pub fn hub_devices(json: &str, avds: &[String]) -> Result<(Vec<Device>, Vec<Stri
                 name: avd.clone(),
                 state: State::Shutdown,
                 os: None,
+                physical: false,
             });
         }
     }
@@ -475,13 +486,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hub_list_adds_unlisted_avds_and_skips_physical_devices() {
+    fn hub_list_adds_unlisted_avds_and_keeps_physical_devices() {
         let json = r#"{"simulators": [
               {"id": "U1", "name": "iPhone 17", "version": "iOS 27.2", "platform": "ios", "booted": true, "physical": false},
               {"id": "U2", "name": "iPad Air", "version": "iOS 27.2", "platform": "ios", "booted": false, "physical": false}],
             "emulators": [
               {"id": "emulator-5554", "name": "Pixel_7", "version": "Android 15.0", "platform": "android", "booted": true, "physical": false},
-              {"id": "R58M", "name": "Galaxy", "platform": "android", "booted": true, "physical": true}],
+              {"id": "00167156H001964", "name": "Nothing A059P", "version": "Android 17.0", "platform": "android", "booted": true, "physical": true, "supported": true, "deviceFrame": null}],
             "errors": [{"message": "xcrun: unable to find simctl"}]}"#;
         let (devices, errors) =
             hub_devices(json, &["Pixel 7".into(), "Tablet_API_35".into()]).unwrap();
@@ -493,16 +504,40 @@ mod tests {
             rows,
             vec![
                 // Android first, running before stopped; the running Pixel_7
-                // isn't listed twice under its `-list-avds` spelling.
+                // isn't listed twice under its `-list-avds` spelling. The
+                // physical phone runs under its adb serial.
+                ("00167156H001964", "Nothing A059P", State::Ready),
                 ("emulator-5554", "Pixel_7", State::Ready),
                 ("Tablet_API_35", "Tablet_API_35", State::Shutdown),
                 ("U1", "iPhone 17", State::Ready),
                 ("U2", "iPad Air", State::Shutdown),
             ]
         );
-        assert_eq!(devices[2].os.as_deref(), Some("iOS 27.2"));
+        let physical: Vec<bool> = devices.iter().map(|d| d.physical).collect();
+        assert_eq!(physical, vec![true, false, false, false, false]);
+        assert_eq!(devices[0].os.as_deref(), Some("Android 17.0"));
+        assert_eq!(devices[0].key(), "00167156H001964");
+        assert_eq!(devices[3].os.as_deref(), Some("iOS 27.2"));
         assert_eq!(errors, vec!["xcrun: unable to find simctl".to_string()]);
         assert!(hub_devices("<html>", &[]).is_err());
+    }
+
+    #[test]
+    fn physical_phones_are_never_booted_or_shut_down() {
+        let json = r#"{"simulators": [
+              {"id": "U1", "name": "iPhone 17", "platform": "ios", "booted": true, "physical": false}],
+            "emulators": [
+              {"id": "emulator-5554", "name": "Pixel_7", "platform": "android", "booted": true, "physical": false},
+              {"id": "00167156H001964", "name": "Nothing A059P", "platform": "android", "booted": true, "physical": true}]}"#;
+        let (devices, _) = hub_devices(json, &[]).unwrap();
+        let powered: Vec<(&str, bool)> = devices
+            .iter()
+            .map(|d| (d.id.as_str(), d.can_power()))
+            .collect();
+        assert_eq!(
+            powered,
+            vec![("00167156H001964", false), ("emulator-5554", true), ("U1", true)]
+        );
     }
 
     #[test]

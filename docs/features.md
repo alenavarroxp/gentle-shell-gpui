@@ -688,16 +688,16 @@ To reorder pages in the browser dock, drag the grip at the left of a card’s he
 
 ---
 
-### Devices — Simulators and emulators inside the app
+### Devices — Simulators, emulators and Android phones inside the app
 
-iOS simulators and Android emulators inside the app, live and touchable, as tabs in a device panel docked at the right (or floating; a button switches). Configuration → Devices: **Use devices** installs Expo's device hub (the one T3 Code uses) into the app's folder; the panel's + lists every simulator and emulator and boots the one you pick headless, with its screen streamed live and touch, keyboard and hardware buttons.
+iOS simulators, Android emulators and physical Android phones (connected over adb, USB debugging on) inside the app, live and touchable, as tabs in a device panel docked at the right (or floating; a button switches). Configuration → Devices: **Use devices** installs Expo's device hub (the one T3 Code uses) into the app's folder; the panel's + lists every simulator, emulator and connected phone and boots the one you pick headless (a phone is already on and opens as is), with its screen streamed live and touch, keyboard and hardware buttons.
 
 <details>
 <summary><kbd>More</kbd> <strong>Device hub, agents and the panel</strong></summary>
 
 <br>
 
-**Agents can use devices** gives new agent sessions `gentle-device` (open a device in the panel) and `agent-device` (launch apps, tap, type, take screenshots), and tells them to use only those, so a device never opens in a separate Simulator or emulator window. A device an agent starts with its own `simctl boot` or `emulator -avd` still opens in the panel. Every agent is also told to open web pages with `gentle-open`, in the app's browser. The ⏻ in the panel header shuts down the device you're looking at; closing its tab leaves it running (agents may still use it). Devices the app booted are shut down when it quits. Needs Node 22.12+; iOS needs Apple silicon and Xcode; Android needs the SDK and, for emulator video, ffmpeg (the section offers the install command).
+**Agents can use devices** gives new agent sessions `gentle-device` (open a device in the panel) and `agent-device` (launch apps, tap, type, take screenshots), and tells them to use only those, so a device never opens in a separate Simulator or emulator window. A device an agent starts with its own `simctl boot` or `emulator -avd` still opens in the panel. Every agent is also told to open web pages with `gentle-open`, in the app's browser. The ⏻ in the panel header shuts down the device you're looking at; closing its tab leaves it running (agents may still use it). Devices the app booted are shut down when it quits. A physical phone is never booted or shut down by the app: it has no ⏻, and `gentle-device close --shutdown` only closes its tab. Needs Node 22.12+; iOS needs Apple silicon and Xcode; Android needs the SDK with its cmdline-tools (the hub lists no Android device, emulator or phone, without `avdmanager`) and, for emulator video, ffmpeg (the section offers the install command).
 
 </details>
 

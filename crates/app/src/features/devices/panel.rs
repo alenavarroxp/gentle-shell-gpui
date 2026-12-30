@@ -584,7 +584,9 @@ impl DevicePanel {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(self.tabs.get(self.active).and_then(|tab| {
                         let hub = self.hub.read(cx);
-                        (tab.device.state.is_running() || hub.is_booting(&tab.device)).then(|| {
+                        // A physical phone has no ⏻: the app never turns it off.
+                        let on = tab.device.state.is_running() || hub.is_booting(&tab.device);
+                        (on && tab.device.can_power()).then(|| {
                             ActionButton::new("device-shutdown")
                                 .ghost()
                                 .xsmall()
@@ -784,7 +786,8 @@ impl DevicePanel {
                         tab.device.name,
                         language::text(cx, "devices.body.off.suffix")
                     )))
-                    .child(
+                    // A physical phone is never booted by the app.
+                    .children(device.can_power().then(|| {
                         ActionButton::new("device-boot")
                             .small()
                             .primary()
@@ -793,8 +796,8 @@ impl DevicePanel {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let device = device.clone();
                                 this.hub.update(cx, |hub, cx| hub.boot(device, cx));
-                            })),
-                    )
+                            }))
+                    }))
                     .into_any_element()
             }
             None => waiting(format!(

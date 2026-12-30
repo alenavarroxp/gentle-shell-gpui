@@ -15,7 +15,7 @@ use crate::platform::instance;
 const USAGE: &str = "\
 gentle-device: simulators and emulators in Gentle Shell's device panel
 
-  gentle-device list               every iOS simulator and Android emulator
+  gentle-device list               every iOS simulator, Android emulator and phone
   gentle-device open <name|id>     boot it (if needed) and show it in the app
   gentle-device close <name|id> [--shutdown]
                                    close its tab; --shutdown also turns it off
@@ -115,6 +115,7 @@ fn list(json: bool) -> i32 {
                     "platform": platform_name(d.platform),
                     "os": d.os,
                     "running": d.state.is_running(),
+                    "physical": d.physical,
                 })
             })
             .collect();

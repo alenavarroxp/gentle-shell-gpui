@@ -283,7 +283,8 @@ impl Hub {
             self.ensure(cx);
             return;
         };
-        if device.state.is_running() || self.is_booting(&device) {
+        // A physical phone is never booted by the app.
+        if !device.can_power() || device.state.is_running() || self.is_booting(&device) {
             return;
         }
         self.booting.push(device.key());
@@ -312,6 +313,10 @@ impl Hub {
     }
 
     pub fn shutdown(&mut self, device: Device, cx: &mut Context<Self>) {
+        // A physical phone is never shut down by the app.
+        if !device.can_power() {
+            return;
+        }
         let Some(port) = self.port() else { return };
         self.booted_here.retain(|d| d.key() != device.key());
         cx.spawn(async move |this, cx| {
@@ -356,6 +361,7 @@ impl Hub {
                         .cloned()
                         .unwrap_or(device)
                 })
+                .filter(Device::can_power)
                 .collect();
             let done = done.clone();
             std::thread::spawn(move || {
