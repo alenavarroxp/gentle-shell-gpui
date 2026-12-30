@@ -4,9 +4,10 @@ name: Fork (LazyGit)
 # release and publishes a Windows build the in-app updater installs.
 #
 # - push to `lazygit`: checks only (locales, clippy, tests).
-# - schedule / workflow_dispatch: merges the newest upstream `vX.Y.Z` tag into
-#   `lazygit`, checks, builds Windows and publishes release `vX.Y.Z` here
-#   (the tag is moved to the merged commit). Skipped when already released.
+# - schedule / workflow_dispatch: merges upstream `main` into `lazygit`, checks,
+#   and when the workspace version has no release here yet (upstream bumped it)
+#   builds Windows and publishes release `vX.Y.Z` here (the tag is moved to the
+#   merged commit). `force` republishes the current version.
 #   A merge conflict fails the run: resolve it locally and push `lazygit`.
 #
 # Only this file is fork-specific, so upstream merges never conflict on it.
@@ -62,12 +63,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            git fetch --no-tags "$UPSTREAM" 'refs/tags/v*:refs/upstream-tags/v*'
-            latest="$(git for-each-ref --format='%(refname:lstrip=2)' refs/upstream-tags \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-            echo "newest upstream release: $latest"
-            if ! git merge --no-edit "refs/upstream-tags/$latest"; then
-              echo "::error::merging upstream $latest into lazygit conflicts: merge it locally, resolve and push lazygit"
+            git fetch --no-tags "$UPSTREAM" main
+            if ! git merge --no-edit FETCH_HEAD; then
+              echo "::error::merging upstream main into lazygit conflicts: merge it locally, resolve and push lazygit"
               exit 1
             fi
             git push origin HEAD:lazygit
@@ -75,10 +73,6 @@ jobs:
           version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
           publish=false
           if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            if [[ "${latest:-}" != "v$version" ]]; then
-              echo "::error::workspace version $version does not match upstream $latest"
-              exit 1
-            fi
             if [[ "$FORCE" == true ]] || ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               publish=true
             fi
