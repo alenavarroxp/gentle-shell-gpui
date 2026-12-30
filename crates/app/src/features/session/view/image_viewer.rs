@@ -110,7 +110,7 @@ impl Placement {
     /// the fit in `view`.
     pub(super) fn toggle(&mut self, anchor: (f32, f32), view: (f32, f32), margin: f32) {
         if self.fitted() {
-            let target = if (self.fit - 1.).abs() < 1e-2 { 2. } else { 1. };
+            let target: f32 = if (self.fit - 1.).abs() < 1e-2 { 2. } else { 1. };
             let (lo, hi) = self.limits();
             self.scale_to(target.clamp(lo, hi), anchor);
         } else {
