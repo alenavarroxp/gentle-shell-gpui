@@ -65,15 +65,15 @@ fn drag_saved_width(
     pointer: f32,
     window: f32,
     saved: f32,
+    limits: gentle_core::workspaces::SidebarLimits,
 ) -> Option<f32> {
-    use gentle_core::workspaces::shown_sidebar_width;
     let Some(gentle_core::workspaces::SidebarDrag::Width(w)) = action else {
         return None;
     };
     // The window-share cap can render a sidebar narrower than its saved width.
     // A drag that still sits at or beyond that rendered edge is not asking to
     // shrink the saved width, so keep it; anything inside the edge resizes.
-    let pinned_at_cap = saved > w && w == shown_sidebar_width(saved, window) && pointer >= w;
+    let pinned_at_cap = saved > w && w == limits.shown(saved, window) && pointer >= w;
     (!pinned_at_cap).then_some(w)
 }
 
@@ -223,7 +223,7 @@ impl Workspace {
         let action = drag
             .gesture
             .borrow_mut()
-            .update(pointer, window_width, open, held);
+            .update_within(side.limits(), pointer, window_width, open, held);
         let drag_revision = drag.revision.clone();
         let saved = match side {
             Side::Tabs => self.tabs_sidebar_width,
@@ -231,7 +231,7 @@ impl Workspace {
         };
         if rendered_width > 0.
             && !(saved > rendered_width && pointer >= rendered_width)
-            && let Some(w) = drag_saved_width(action, pointer, window_width, saved)
+            && let Some(w) = drag_saved_width(action, pointer, window_width, saved, side.limits())
         {
             match side {
                 Side::Tabs => self.resize_tab_sidebar(w, cx),
@@ -1294,7 +1294,7 @@ impl Workspace {
 #[cfg(test)]
 pub(super) mod tests {
     use super::drag_saved_width;
-    use gentle_core::workspaces::{SidebarGesture, shown_sidebar_width};
+    use gentle_core::workspaces::{SidebarGesture, SidebarLimits, shown_sidebar_width};
     use std::{
         cell::{Cell, RefCell},
         net::Ipv4Addr,
@@ -1564,12 +1564,39 @@ pub(super) mod tests {
         let mut gesture = SidebarGesture::default();
         let saved = 420.;
         assert_eq!(shown_sidebar_width(saved, 800.), 320.);
+        let tabs = SidebarLimits::TABS;
         for pointer in [320., 370.] {
             let action = gesture.update(pointer, 800., true, true);
-            assert_eq!(drag_saved_width(action, pointer, 800., saved), None);
+            assert_eq!(drag_saved_width(action, pointer, 800., saved, tabs), None);
         }
         let action = gesture.update(300., 800., true, true);
-        assert_eq!(drag_saved_width(action, 300., 800., saved), Some(300.));
+        assert_eq!(
+            drag_saved_width(action, 300., 800., saved, tabs),
+            Some(300.)
+        );
+    }
+
+    #[test]
+    fn right_dock_drag_at_its_70_percent_cap_preserves_saved_width() {
+        let files = SidebarLimits::FILES;
+        let mut gesture = SidebarGesture::default();
+        let saved = 700.;
+        assert_eq!(files.shown(saved, 800.), 560.);
+        for pointer in [560., 620.] {
+            let action = gesture.update_within(files, pointer, 800., true, true);
+            assert_eq!(drag_saved_width(action, pointer, 800., saved, files), None);
+        }
+        let action = gesture.update_within(files, 500., 800., true, true);
+        assert_eq!(
+            drag_saved_width(action, 500., 800., saved, files),
+            Some(500.)
+        );
+        // Wide window: the drag goes well past the tabs' 480 px cap.
+        let action = gesture.update_within(files, 1300., 2000., true, true);
+        assert_eq!(
+            drag_saved_width(action, 1300., 2000., saved, files),
+            Some(1300.)
+        );
     }
 
     /// A root around the workspace that counts left mouse-downs bubbling

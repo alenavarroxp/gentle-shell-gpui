@@ -426,22 +426,68 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 200.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 480.;
 /// The share of the window a sidebar may take at most.
 pub const SIDEBAR_MAX_SHARE: f32 = 0.4;
+/// The share of the window the right (Files/Git) dock may take at most.
+pub const FILES_SIDEBAR_MAX_SHARE: f32 = 0.7;
+
+/// How wide one sidebar may grow: at most `max` px and `share` of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarLimits {
+    pub max: f32,
+    pub share: f32,
+}
+
+impl SidebarLimits {
+    /// The left tabs sidebar.
+    pub const TABS: Self = Self {
+        max: SIDEBAR_MAX_WIDTH,
+        share: SIDEBAR_MAX_SHARE,
+    };
+    /// The right (Files/Git) dock: no fixed cap, only the window share.
+    pub const FILES: Self = Self {
+        max: f32::INFINITY,
+        share: FILES_SIDEBAR_MAX_SHARE,
+    };
+
+    /// A saved width as the app keeps it: between the minimum and the
+    /// maximum, the default when it isn't a number.
+    pub fn saved(self, width: f32) -> f32 {
+        if !width.is_finite() {
+            return SIDEBAR_DEFAULT_WIDTH;
+        }
+        width.clamp(SIDEBAR_MIN_WIDTH, self.max)
+    }
+
+    /// The width a sidebar shows at in a `window` this wide: its saved width,
+    /// held to the window's share (and never below the minimum). The saved
+    /// width stays, so a wider window gives it back.
+    pub fn shown(self, saved: f32, window: f32) -> f32 {
+        let cap = (window * self.share).clamp(SIDEBAR_MIN_WIDTH, self.max);
+        self.saved(saved).min(cap)
+    }
+
+    /// Dragging a sidebar's edge to `pointer`, its distance from the
+    /// sidebar's outer edge, in a `window` this wide.
+    pub fn drag(self, pointer: f32, window: f32) -> f32 {
+        if !pointer.is_finite() {
+            return SIDEBAR_MIN_WIDTH;
+        }
+        pointer
+            .clamp(SIDEBAR_MIN_WIDTH, self.max)
+            .min(self.shown(pointer.max(SIDEBAR_MIN_WIDTH), window))
+    }
+}
 
 /// A saved width as the app keeps it: between the minimum and the maximum,
 /// the default when it isn't a number.
 pub fn saved_sidebar_width(width: f32) -> f32 {
-    if !width.is_finite() {
-        return SIDEBAR_DEFAULT_WIDTH;
-    }
-    width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+    SidebarLimits::TABS.saved(width)
 }
 
 /// The width a sidebar shows at in a `window` this wide: its saved width,
 /// held to the window's share (and never below the minimum). The saved width
 /// stays, so a wider window gives it back.
 pub fn shown_sidebar_width(saved: f32, window: f32) -> f32 {
-    let cap = (window * SIDEBAR_MAX_SHARE).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-    saved_sidebar_width(saved).min(cap)
+    SidebarLimits::TABS.shown(saved, window)
 }
 
 /// What dragging a sidebar's inner edge does.
@@ -456,12 +502,7 @@ pub enum SidebarDrag {
 /// edges clamp, so nothing collapses, compacts, reopens or reorients by
 /// itself.
 pub fn drag_sidebar_width(pointer: f32, window: f32) -> f32 {
-    if !pointer.is_finite() {
-        return SIDEBAR_MIN_WIDTH;
-    }
-    pointer
-        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-        .min(shown_sidebar_width(pointer.max(SIDEBAR_MIN_WIDTH), window))
+    SidebarLimits::TABS.drag(pointer, window)
 }
 
 /// State owned by the active drag, not by the sidebar.
@@ -478,12 +519,24 @@ impl SidebarGesture {
         visible: bool,
         left_held: bool,
     ) -> Option<SidebarDrag> {
+        self.update_within(SidebarLimits::TABS, pointer, window, visible, left_held)
+    }
+
+    /// [`Self::update`] for a sidebar with these `limits`.
+    pub fn update_within(
+        &mut self,
+        limits: SidebarLimits,
+        pointer: f32,
+        window: f32,
+        visible: bool,
+        left_held: bool,
+    ) -> Option<SidebarDrag> {
         // A later left press must not revive a stale drag payload.
         self.ended |= !left_held;
         if self.ended || !visible || !pointer.is_finite() {
             return None;
         }
-        Some(SidebarDrag::Width(drag_sidebar_width(pointer, window)))
+        Some(SidebarDrag::Width(limits.drag(pointer, window)))
     }
 }
 
@@ -910,6 +963,42 @@ mod tests {
         );
         assert_eq!(drag_sidebar_width(10., 1600.), SIDEBAR_MIN_WIDTH);
         assert_eq!(drag_sidebar_width(-20., 1600.), SIDEBAR_MIN_WIDTH);
+    }
+
+    #[test]
+    fn the_right_dock_grows_to_70_percent_of_the_window() {
+        let files = SidebarLimits::FILES;
+        // 2000 px window: 70 % is 1400, well beyond the tabs' 480 cap.
+        assert_eq!(files.shown(1400., 2000.), 1400.);
+        assert_eq!(files.shown(1600., 2000.), 1400.);
+        assert_eq!(files.drag(1500., 2000.), 1400.);
+        assert_eq!(files.drag(900., 2000.), 900.);
+        // A saved width above 480 survives loading.
+        assert_eq!(files.saved(900.), 900.);
+        assert_eq!(files.saved(120.), SIDEBAR_MIN_WIDTH);
+        assert_eq!(files.saved(f32::NAN), SIDEBAR_DEFAULT_WIDTH);
+        assert_eq!(files.saved(f32::INFINITY), SIDEBAR_DEFAULT_WIDTH);
+        // Never narrower than the minimum, however small the window.
+        assert_eq!(files.shown(300., 200.), SIDEBAR_MIN_WIDTH);
+        assert_eq!(files.drag(10., 2000.), SIDEBAR_MIN_WIDTH);
+        assert_eq!(
+            SidebarGesture::default()
+                .update_within(files, 1200., 2000., true, true),
+            Some(SidebarDrag::Width(1200.))
+        );
+    }
+
+    #[test]
+    fn the_tabs_sidebar_keeps_its_480_px_and_40_percent_caps() {
+        let tabs = SidebarLimits::TABS;
+        assert_eq!(tabs.shown(1400., 2000.), SIDEBAR_MAX_WIDTH);
+        assert_eq!(tabs.shown(480., 1000.), 400.);
+        assert_eq!(tabs.drag(1500., 2000.), SIDEBAR_MAX_WIDTH);
+        assert_eq!(tabs.saved(900.), SIDEBAR_MAX_WIDTH);
+        assert_eq!(
+            SidebarGesture::default().update(1200., 2000., true, true),
+            Some(SidebarDrag::Width(SIDEBAR_MAX_WIDTH))
+        );
     }
 
     #[test]

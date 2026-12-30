@@ -535,6 +535,16 @@ enum Side {
     Files,
 }
 
+impl Side {
+    /// How wide this sidebar may grow.
+    fn limits(self) -> gentle_core::workspaces::SidebarLimits {
+        match self {
+            Side::Tabs => gentle_core::workspaces::SidebarLimits::TABS,
+            Side::Files => gentle_core::workspaces::SidebarLimits::FILES,
+        }
+    }
+}
+
 /// Dragged by a sidebar's inner edge.
 #[derive(Clone)]
 struct SidebarDrag {
@@ -982,9 +992,8 @@ impl Workspace {
             tabs_sidebar_width: gentle_core::workspaces::saved_sidebar_width(
                 presentation.tabs_width,
             ),
-            files_sidebar_width: gentle_core::workspaces::saved_sidebar_width(
-                presentation.files_width,
-            ),
+            files_sidebar_width: gentle_core::workspaces::SidebarLimits::FILES
+                .saved(presentation.files_width),
             badge_picker: None,
             bots: Default::default(),
             open_menu: None,

@@ -272,7 +272,7 @@ impl LayoutProfile {
             self.dock = LayoutTool::Files;
         }
         self.tabs_width = gentle_core::workspaces::saved_sidebar_width(self.tabs_width);
-        self.files_width = gentle_core::workspaces::saved_sidebar_width(self.files_width);
+        self.files_width = gentle_core::workspaces::SidebarLimits::FILES.saved(self.files_width);
     }
 }
 

@@ -1,7 +1,7 @@
 //! Sidebar visibility transitions never interpolate the persisted resize width.
 
 use super::*;
-use gentle_core::workspaces::{SidebarSlide, shown_sidebar_width};
+use gentle_core::workspaces::SidebarSlide;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -180,7 +180,7 @@ impl Workspace {
         let width = if matches!(side, Side::Tabs) && self.sidebar_compact {
             COMPACT_SIDEBAR_WIDTH
         } else {
-            shown_sidebar_width(saved, window)
+            side.limits().shown(saved, window)
         };
         (width, fraction)
     }
